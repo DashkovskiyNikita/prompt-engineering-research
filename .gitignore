@@ -87,8 +87,30 @@ checkpoints/
 # Локальный датасет для отладки
 dataset/
 
+# Локальное окружение и кэши оценки
+.hf-cache/
+.pip-cache/
+.pip-tmp/
+sitecustomize.py
+smoke_test.log
+
 # Секреты и ключи (дополнительная защита)
 *.pem
 *.key
 secrets/
 credentials.json
+
+# Рабочие файлы оценки: крупные и восстанавливаемые
+# llm_cache.db — кэш вызовов судьи (десятки МБ)
+# evaluated_samples.csv дублирует full_evaluation.csv, raw_metrics.* — его копии
+evaluation_results/llm_cache.db
+evaluation_results/raw_metrics.csv
+evaluation_results/raw_metrics.pkl
+evaluation_results/evaluated_samples.csv
+
+# Журнал частичных ответов при сборе генераций
+deepseek_results.partial.jsonl
+deepseek_requests.log
+
+# Служебная папка диагностики прав Windows (бэкапы ACL)
+acl-recovery/

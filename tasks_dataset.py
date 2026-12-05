@@ -99,7 +99,7 @@ def load_all_datasets(size_per_domain: int = 100) -> List[Task]:
     all_tasks.extend(load_triviaqa(size_per_domain))
     return all_tasks
 
-def save_dataset(tasks: List[Task], output_dir: str = "public_dataset") -> None:
+def save_dataset(tasks: List[Task], output_dir: str = ".") -> None:
     path = Path(output_dir)
     path.mkdir(exist_ok=True)
 

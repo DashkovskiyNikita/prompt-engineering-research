@@ -14,6 +14,7 @@ CONCURRENT_LIMIT = 50
 MAX_RETRIES = 5 
 INPUT_FILE = "prompts_output/prompt_variations.json"
 OUTPUT_FILE = "deepseek_results.json"
+PARTIAL_FILE = "deepseek_results.partial.jsonl"
 LOG_FILE = "deepseek_requests.log"
 
 logger = logging.getLogger("deepseek_client")
@@ -34,7 +35,20 @@ logger.addHandler(file_handler)
 logger.addHandler(console_handler)
 
 
-async def fetch_with_retry(session, prompt_data, semaphore, current_idx, total_tasks):
+async def save_partial(result, lock=None):
+    """Дописываем каждый готовый ответ в журнал, чтобы падение не теряло прогресс."""
+    def _write():
+        with open(PARTIAL_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(result, ensure_ascii=False) + "\n")
+
+    if lock is None:
+        await asyncio.to_thread(_write)
+        return
+    async with lock:
+        await asyncio.to_thread(_write)
+
+
+async def fetch_with_retry(session, prompt_data, semaphore, current_idx, total_tasks, write_lock=None):
     task_id = prompt_data["task_id"]
     method = prompt_data["method"]
     prompt = prompt_data["prompt"]
@@ -73,8 +87,8 @@ async def fetch_with_retry(session, prompt_data, semaphore, current_idx, total_t
                     reasoning = message.get("reasoning_content", "")
                     
                     logger.debug(f"{log_prefix} Успех с {attempt + 1}-й попытки.")
-                    
-                    return {
+
+                    result = {
                         "task_id": task_id,
                         "method": method,
                         "prompt": prompt,
@@ -83,6 +97,8 @@ async def fetch_with_retry(session, prompt_data, semaphore, current_idx, total_t
                         "status": "success",
                         "attempts": attempt + 1
                     }
+                    await save_partial(result, write_lock)
+                    return result
             except Exception as e:
                 if attempt == MAX_RETRIES - 1:
                     logger.error(f"{log_prefix} Критическая ошибка после {MAX_RETRIES} попыток: {e}")
@@ -117,27 +133,60 @@ async def main():
     total_tasks = len(prompts_data)
     logger.info(f"Загружено задач для обработки: {total_tasks}")
 
+    partial_path = Path(PARTIAL_FILE)
+    done_keys = set()
+    if partial_path.exists():
+        with open(partial_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                done_keys.add((item.get("task_id"), item.get("method")))
+
+    pending = [p for p in prompts_data if (p["task_id"], p["method"]) not in done_keys]
+    logger.info(f"Уже готово: {len(done_keys)}, осталось: {len(pending)}")
+
     semaphore = asyncio.Semaphore(CONCURRENT_LIMIT)
     connector = aiohttp.TCPConnector(limit=CONCURRENT_LIMIT)
-    
+
     start_time = datetime.now()
-    
+
+    write_lock = asyncio.Lock()
     async with aiohttp.ClientSession(connector=connector) as session:
         tasks = [
-            fetch_with_retry(session, item, semaphore, idx + 1, total_tasks)
-            for idx, item in enumerate(prompts_data)
+            fetch_with_retry(session, item, semaphore, idx + 1, len(pending), write_lock)
+            for idx, item in enumerate(pending)
         ]
-        
-        results = await asyncio.gather(*tasks)
+
+        await asyncio.gather(*tasks)
 
     end_time = datetime.now()
     duration = end_time - start_time
 
+    # Финальный файл собираем из журнала: последняя запись по ключу побеждает.
+    merged = {}
+    if partial_path.exists():
+        with open(partial_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                merged[(item.get("task_id"), item.get("method"))] = item
+
+    results = list(merged.values())
     output_path = Path(OUTPUT_FILE)
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=2)
-        
-    success_count = sum(1 for r in results if r["status"] != "failed")
+
+    success_count = len(results)
     failed_count = total_tasks - success_count
     
     logger.info("=" * 60)
